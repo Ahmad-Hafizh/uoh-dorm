@@ -300,6 +300,8 @@ export const questionSchema = z.object({
     options: z.array(text).nullable().optional(),
     is_required: z.boolean().default(false),
     required: z.boolean().default(false),
+    order_index: z.number().int().optional(),
+    order: z.number().int().optional(),
 }).transform(q => ({
     ...q,
     is_required: q.is_required || q.required,
@@ -309,19 +311,29 @@ export const formCreate = z.object({
     title: text,
     description: z.string().default(''),
     closes_at: z.string().nullable().optional(),
+    max_responses: z.number().int().positive().nullable().optional(),
+    auto_announce: z.boolean().default(true),
+    announcement_category: announcementCategoryEnum.default('GENERAL'),
     questions: z.array(questionSchema).min(1),
     is_active: z.boolean().default(true),
 });
 export const formUpdate = formCreate.partial();
 export type Question = z.infer<typeof questionSchema>;
-export type FormRecord = z.infer<typeof formCreate> & {
+export type FormRecord = {
     id: string;
+    title: string;
+    description: string;
+    questions: Question[];
+    is_active: boolean;
     created_by: string;
     author_name: string;
     response_count: number;
     created_at: string;
     closes_at?: string | null;
     is_closed?: boolean;
+    max_responses?: number | null;
+    auto_announce?: boolean;
+    announcement_category?: AnnouncementCategory | string;
 };
 export const responseCreate = z.object({ answers: z.record(z.string(), z.union([z.string(), z.number(), z.array(z.string()), z.null()])) });
 export type Answers = z.infer<typeof responseCreate>['answers'];

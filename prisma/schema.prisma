@@ -349,18 +349,21 @@ model Permission {
 }
 
 model Form {
-  id             String   @id @default(uuid())
-  title          String
-  description    String?
-  closes_at      DateTime? @map("closes_at")
-  is_active      Boolean  @default(true) @map("is_active")
-  is_closed      Boolean? @default(false) @map("is_closed")
-  created_by     String   @map("created_by")
-  author_name    String   @map("author_name")
-  response_count Int?     @default(0) @map("response_count")
-  createdAt      DateTime @default(now()) @map("created_at")
-  questions      Question[]
-  form_responses FormResponse[]
+  id                    String   @id @default(uuid())
+  title                 String
+  description           String?
+  closes_at             DateTime? @map("closes_at")
+  is_active             Boolean  @default(true) @map("is_active")
+  is_closed             Boolean? @default(false) @map("is_closed")
+  max_responses         Int?     @map("max_responses")
+  auto_announce         Boolean  @default(true) @map("auto_announce")
+  announcement_category String   @default("GENERAL") @map("announcement_category")
+  created_by            String   @map("created_by")
+  author_name           String   @map("author_name")
+  response_count        Int?     @default(0) @map("response_count")
+  createdAt             DateTime @default(now()) @map("created_at")
+  questions             Question[]
+  form_responses        FormResponse[]
 
   @@map("forms")
 }

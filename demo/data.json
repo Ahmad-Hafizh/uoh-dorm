@@ -25,8 +25,8 @@
       "role": "student",
       "created_at": "2026-11-10T11:47:29.259Z",
       "announcements_last_read_at": "2026-11-15T12:49:28.822Z",
-      "permissions_last_read_at": "2026-11-15T14:29:54.646Z",
-      "documents_last_read_at": "2026-11-16T17:36:23.520Z"
+      "permissions_last_read_at": "2026-11-18T10:22:45.831Z",
+      "documents_last_read_at": "2026-11-21T19:07:30.508Z"
     },
     {
       "id": "9300e97c-3b28-43c4-9958-6ac1868b1399",
@@ -34,9 +34,9 @@
       "email": "student1@uoh.edu.sa",
       "name": "فلان",
       "role": "student",
-      "documents_last_read_at": "2026-11-15T06:42:28.598Z",
-      "permissions_last_read_at": "2026-11-15T06:42:31.102Z",
-      "announcements_last_read_at": "2026-11-15T06:42:33.599Z"
+      "documents_last_read_at": "2026-11-21T19:07:02.193Z",
+      "permissions_last_read_at": "2026-11-21T18:55:24.291Z",
+      "announcements_last_read_at": "2026-11-21T18:55:21.506Z"
     }
   ],
   "students": [

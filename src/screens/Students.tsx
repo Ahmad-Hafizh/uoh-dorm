@@ -21,11 +21,33 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuTrigger, DropdownMenuLabel, DropdownMenuSeparator
 } from "@/components/ui/dropdown-menu";
-import { Plus, Search, Trash2, Pencil, CheckCircle2, AlertCircle, ChevronDown, ArrowUpDown, ArrowUp, ArrowDown, GraduationCap } from "lucide-react";
+import {
+  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger
+} from "@/components/ui/tooltip";
+import {
+  Plus, Search, Trash2, Pencil, CheckCircle2, AlertCircle, ChevronDown,
+  ArrowUpDown, ArrowUp, ArrowDown, GraduationCap, Printer, X,
+  MessageCircle, Phone, Copy, FileWarning, Clock, UserCheck,
+  ClipboardList, Loader2, RefreshCw, Building2, MapPin
+} from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
+import { Checkbox } from "@/components/ui/checkbox";
 import FileUpload from "@/components/FileUpload";
 import { FileThumb } from "@/components/FilePreview";
+import { StudentTablePrintBuilder } from "@/components/StudentTablePrintBuilder";
+import { StudentQuickViewDrawer } from "@/components/StudentQuickViewDrawer";
+import { DEFAULT_SYSTEM_SETTINGS, type SystemSettingData } from "@/components/StudentPrintDocument";
+import { buildTelUrl, buildWhatsAppUrl, formatSaudiPhoneForWA } from "@/lib/phone";
+import {
+  buildStudentWAMessage,
+  getExpiryBadgeClasses,
+  getExpiryInfo,
+  getExpiryTooltipText,
+  getStudentDisplayName,
+  isStudentDocumentExpiringSoon,
+  resolveStudentResidencyType,
+} from "@/lib/studentExpiry";
 
 export type ResidenceStatus = "INSIDE_SAKAN" | "OUTSIDE_SAKAN";
 export type AcademicStatus = "ACTIVE" | "ON_LEAVE";
@@ -42,6 +64,7 @@ export type SortOrder = "asc" | "desc";
 
 export interface Student {
   id: string;
+  email?: string;
   arabicName?: string;
   englishName?: string;
   full_name?: string;
@@ -212,7 +235,8 @@ const EMPTY_FORM: StudentFormData = {
 };
 
 export default function Students() {
-  const { t, lang } = useI18n();
+  const { t, lang, dir } = useI18n();
+  const isRtl = dir === "rtl";
   const { user } = useAuth();
   const [rows, setRows] = useState<Student[]>([]);
   const [search, setSearch] = useState("");
@@ -270,6 +294,14 @@ export default function Students() {
   const [savingProgram, setSavingProgram] = useState(false);
   const [programSearch, setProgramSearch] = useState("");
 
+  // Student Selection, Bulk Actions, Quick-View Drawer & Table Print Builder (ADMIN & STAFF)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [printBuilderOpen, setPrintBuilderOpen] = useState(false);
+  const [printBuilderScope, setPrintBuilderScope] = useState<"selected" | "filtered" | "all" | undefined>(undefined);
+  const [systemSettings, setSystemSettings] = useState<SystemSettingData>(DEFAULT_SYSTEM_SETTINGS);
+  const [quickViewStudentId, setQuickViewStudentId] = useState<string | null>(null);
+  const [bulkUpdating, setBulkUpdating] = useState(false);
+
   const reloadPrograms = async () => {
     try {
       const { data } = await api.get("/programs");
@@ -279,12 +311,16 @@ export default function Students() {
 
   const load = async () => {
     try {
-      const [{ data: studentsData }, { data: programsData }] = await Promise.all([
+      const [{ data: studentsData }, { data: programsData }, { data: settingsData }] = await Promise.all([
         api.get("/students"),
         api.get("/programs").catch(() => ({ data: [] })),
+        api.get("/settings/system").catch(() => ({ data: null })),
       ]);
       setRows(studentsData);
       setPrograms(Array.isArray(programsData) ? programsData : []);
+      if (settingsData) {
+        setSystemSettings({ ...DEFAULT_SYSTEM_SETTINGS, ...settingsData });
+      }
     } catch (e) {
       toast.error(formatApiError(axios.isAxiosError(e) ? e.response?.data?.detail : undefined));
     }
@@ -454,6 +490,12 @@ export default function Students() {
     if (!window.confirm(lang === "ar" ? "هل أنت متأكد من حذف هذا الطالب؟" : "Delete student?")) return;
     try {
       await api.delete(`/students/${id}`);
+      setSelectedIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
       toast.success(lang === "ar" ? "تم حذف الطالب" : "Deleted");
       load();
     } catch (e) {
@@ -527,8 +569,9 @@ export default function Students() {
     const addr = r.address || "";
     const residency = r.residency_number || "";
     const pass = r.passport_number || "";
+    const phone = r.phone || "";
     return (
-      (arabic + " " + english + " " + full + " " + univId + " " + nat + " " + room + " " + addr + " " + residency + " " + pass)
+      (arabic + " " + english + " " + full + " " + univId + " " + nat + " " + room + " " + addr + " " + residency + " " + pass + " " + phone)
         .toLowerCase()
         .includes(searchLower)
     );
@@ -543,6 +586,7 @@ export default function Students() {
     missing_passport: bySearch.filter((r) => !r.passport_file_id).length,
     missing_iqomah: bySearch.filter((r) => !r.residency_file_id).length,
     missing_any: bySearch.filter((r) => !r.passport_file_id || !r.residency_file_id).length,
+    expiring_soon: bySearch.filter((r) => isStudentDocumentExpiringSoon(r)).length,
   };
 
   const filtered = bySearch.filter((r) => {
@@ -553,6 +597,7 @@ export default function Students() {
     if (tab === "missing_passport") return !r.passport_file_id;
     if (tab === "missing_iqomah") return !r.residency_file_id;
     if (tab === "missing_any") return !r.passport_file_id || !r.residency_file_id;
+    if (tab === "expiring_soon") return isStudentDocumentExpiringSoon(r);
     return true;
   });
 
@@ -607,11 +652,165 @@ export default function Students() {
     return sortOrder === "asc" ? comparison : -comparison;
   });
 
-  const isAdmin = Boolean(user && (user.role === "admin" || (user.role as string).toUpperCase() === "ADMIN"));
+  const roleUpper = (user ? String(user.role) : "").toUpperCase();
+  const isAdmin = roleUpper === "ADMIN";
+  const isAdminOrStaff = roleUpper === "ADMIN" || roleUpper === "STAFF";
   const canDelete = isAdmin;
 
+  const visibleIds = sorted.map((s) => s.id);
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
+  const someVisibleSelected =
+    visibleIds.some((id) => selectedIds.has(id)) && !allVisibleSelected;
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        visibleIds.forEach((id) => next.delete(id));
+      } else {
+        visibleIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelectedIds(new Set());
+
+  const openPrintBuilder = (scope?: "selected" | "filtered" | "all") => {
+    setPrintBuilderScope(scope);
+    setPrintBuilderOpen(true);
+  };
+
+  const copyToClipboard = async (text: string, successMsg: string, emptyMsg?: string) => {
+    if (!text.trim()) {
+      toast.error(emptyMsg || t("no_data"));
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(successMsg);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      toast.success(successMsg);
+    }
+  };
+
+  const handleCopySinglePhone = (phone?: string) => {
+    const trimmed = (phone || "").trim();
+    if (!trimmed) {
+      toast.error(t("no_phone_number"));
+      return;
+    }
+    void copyToClipboard(trimmed, t("phone_copied_toast"), t("no_phone_number"));
+  };
+
+  const getSelectedStudents = (): Student[] => {
+    const inSorted = sorted.filter((r) => selectedIds.has(r.id));
+    const seen = new Set(inSorted.map((r) => r.id));
+    const rest = rows.filter((r) => selectedIds.has(r.id) && !seen.has(r.id));
+    return [...inSorted, ...rest];
+  };
+
+  const handleCopyWAGroupList = () => {
+    const list = getSelectedStudents();
+    if (list.length === 0) {
+      toast.error(t("no_data"));
+      return;
+    }
+    const lines = list.map((s, idx) => {
+      const name = getStudentDisplayName(s, lang);
+      const isInside = (s.residenceStatus || "INSIDE_SAKAN") === "INSIDE_SAKAN";
+      const locationLabel = isInside
+        ? s.room_number
+          ? `${t("room")} ${s.room_number}`
+          : t("inside_sakan")
+        : t("outside_sakan");
+      return `${idx + 1}. ${name} — ${locationLabel}`;
+    });
+    const successMsg = t("wa_group_list_copied").replace("{count}", String(list.length));
+    void copyToClipboard(lines.join("\n"), successMsg);
+  };
+
+  const handleCopySelectedPhones = () => {
+    const list = getSelectedStudents();
+    const seen = new Set<string>();
+    const validPhones: string[] = [];
+    for (const s of list) {
+      const trimmed = (s.phone || "").trim();
+      if (!trimmed || !formatSaudiPhoneForWA(trimmed)) continue;
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        validPhones.push(trimmed);
+      }
+    }
+    const successMsg = t("numbers_copied_toast").replace("{count}", String(validPhones.length));
+    void copyToClipboard(validPhones.join("\n"), successMsg, t("no_phones_to_copy"));
+  };
+
+  const handleBulkUpdateStatus = async (payload: {
+    residenceStatus?: ResidenceStatus;
+    academicStatus?: AcademicStatus;
+  }) => {
+    const targets = getSelectedStudents();
+    if (targets.length === 0 || bulkUpdating) return;
+    setBulkUpdating(true);
+    try {
+      const succeededIds = new Set<string>();
+      for (const s of targets) {
+        try {
+          await api.patch(`/students/${s.id}`, payload);
+          succeededIds.add(s.id);
+        } catch {
+          // continue updating remaining selected students
+        }
+      }
+
+      if (succeededIds.size > 0) {
+        setRows((prev) =>
+          prev.map((r) => (succeededIds.has(r.id) ? { ...r, ...payload } : r))
+        );
+      }
+
+      if (succeededIds.size === targets.length) {
+        toast.success(
+          t("bulk_status_updated").replace("{count}", String(succeededIds.size))
+        );
+      } else if (succeededIds.size > 0) {
+        toast.warning(
+          t("bulk_status_partial_error")
+            .replace("{success}", String(succeededIds.size))
+            .replace("{total}", String(targets.length))
+        );
+      } else {
+        toast.error(formatApiError(undefined));
+      }
+    } finally {
+      setBulkUpdating(false);
+    }
+  };
+
+  const quickViewStudent = quickViewStudentId
+    ? rows.find((r) => r.id === quickViewStudentId) ?? null
+    : null;
+
   return (
-    <div className="space-y-6" data-testid="students-page">
+    <TooltipProvider delayDuration={200}>
+    <div className="space-y-6 print:hidden" data-testid="students-page">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-slate-900">{t("students")}</h1>
@@ -621,6 +820,26 @@ export default function Students() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isAdminOrStaff && (
+            <Button
+              variant="outline"
+              onClick={() => openPrintBuilder(selectedIds.size > 0 ? "selected" : "filtered")}
+              className="gap-2 border-primary/30 text-primary hover:bg-primary/5 hover:text-primary"
+              data-testid="print-build-table-btn"
+            >
+              <Printer className="h-4 w-4" />
+              <span>{t("print_table_builder")}</span>
+              {selectedIds.size > 0 && (
+                <Badge
+                  variant="secondary"
+                  className="bg-primary text-primary-foreground text-[10px] px-1.5 py-0 h-4 tabular-nums"
+                >
+                  {selectedIds.size}
+                </Badge>
+              )}
+            </Button>
+          )}
+
           {isAdmin && (
             <Button
               variant="outline"
@@ -1095,6 +1314,13 @@ export default function Students() {
                 {counts.missing_any}
               </span>
             </TabsTrigger>
+            <TabsTrigger value="expiring_soon" className="gap-1.5" data-testid="tab-expiring-soon">
+              <Clock className="h-3.5 w-3.5 text-amber-600" />
+              {t("expiring_soon")}
+              <span className={`text-[10px] rounded-full px-1.5 py-0.5 tabular-nums font-semibold ${counts.expiring_soon ? "bg-amber-100 text-amber-800" : "bg-white text-slate-600"}`}>
+                {counts.expiring_soon}
+              </span>
+            </TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -1141,12 +1367,166 @@ export default function Students() {
         </div>
       </div>
 
+      {/* Floating / Sticky Bulk Actions Bar (when >= 1 students are checked) */}
+      {isAdminOrStaff && selectedIds.size > 0 && (
+        <div
+          className="sticky top-3 z-30 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-white/95 backdrop-blur-sm shadow-md px-4 py-2.5 text-sm"
+          data-testid="students-selection-bar"
+        >
+          <div className="flex items-center gap-2 font-semibold text-primary">
+            <Badge className="bg-primary text-primary-foreground px-2 py-0.5 tabular-nums text-xs">
+              {selectedIds.size}
+            </Badge>
+            <span>
+              {(selectedIds.size === 1 ? t("selected_count_singular") : t("selected_count")).replace(
+                "{count}",
+                String(selectedIds.size)
+              )}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 1. Copy WhatsApp Group List */}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleCopyWAGroupList}
+              className="gap-1.5 h-8 text-xs border-emerald-200 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
+              data-testid="bulk-copy-wa-list-btn"
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              <span>{t("copy_wa_group_list")}</span>
+            </Button>
+
+            {/* 2. Copy Phone Numbers */}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleCopySelectedPhones}
+              className="gap-1.5 h-8 text-xs"
+              data-testid="bulk-copy-phones-btn"
+            >
+              <Phone className="h-3.5 w-3.5" />
+              <span>{t("copy_numbers")}</span>
+            </Button>
+
+            {/* 3. Bulk Update Status Dropdown */}
+            <DropdownMenu dir={isRtl ? "rtl" : "ltr"}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkUpdating}
+                  className="gap-1.5 h-8 text-xs"
+                  data-testid="bulk-update-status-btn"
+                >
+                  {bulkUpdating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  <span>{bulkUpdating ? t("bulk_updating") : t("bulk_update_status")}</span>
+                  <ChevronDown className="h-3 w-3 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align={isRtl ? "start" : "end"}
+                className="w-56"
+              >
+                <DropdownMenuLabel className="text-xs text-start text-muted-foreground">
+                  {t("residence_status")}
+                </DropdownMenuLabel>
+                <DropdownMenuItem
+                  onClick={() => void handleBulkUpdateStatus({ residenceStatus: "INSIDE_SAKAN" })}
+                  disabled={bulkUpdating}
+                  className="gap-2 cursor-pointer text-xs"
+                  data-testid="bulk-status-inside-sakan"
+                >
+                  <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />
+                  <span>{t("inside_sakan")}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => void handleBulkUpdateStatus({ residenceStatus: "OUTSIDE_SAKAN" })}
+                  disabled={bulkUpdating}
+                  className="gap-2 cursor-pointer text-xs"
+                  data-testid="bulk-status-outside-sakan"
+                >
+                  <MapPin className="h-3.5 w-3.5 text-sky-600 shrink-0" />
+                  <span>{t("outside_sakan")}</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-xs text-start text-muted-foreground">
+                  {t("academic_status")}
+                </DropdownMenuLabel>
+                <DropdownMenuItem
+                  onClick={() => void handleBulkUpdateStatus({ academicStatus: "ACTIVE" })}
+                  disabled={bulkUpdating}
+                  className="gap-2 cursor-pointer text-xs"
+                  data-testid="bulk-status-active"
+                >
+                  <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                  <span>{t("status_active")}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => void handleBulkUpdateStatus({ academicStatus: "ON_LEAVE" })}
+                  disabled={bulkUpdating}
+                  className="gap-2 cursor-pointer text-xs text-amber-700 focus:text-amber-700"
+                  data-testid="bulk-status-on-leave"
+                >
+                  <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
+                  <span>{t("status_on_leave")}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {/* 4. Print / Export Selected */}
+            <Button
+              size="sm"
+              onClick={() => openPrintBuilder("selected")}
+              className="gap-1.5 h-8 text-xs"
+              data-testid="print-selected-btn"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span>{t("print_selected")}</span>
+            </Button>
+
+            {/* 5. Clear Selection */}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={clearSelection}
+              className="gap-1 h-8 text-xs text-slate-600 hover:text-slate-900"
+              data-testid="clear-selection-btn"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>{t("clear_selection")}</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Students Data Table */}
       <Card className="border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-600">
               <tr>
+                {isAdminOrStaff && (
+                  <th className="w-10 px-3 py-3 text-center">
+                    <Checkbox
+                      checked={
+                        allVisibleSelected
+                          ? true
+                          : someVisibleSelected
+                          ? "indeterminate"
+                          : false
+                      }
+                      onCheckedChange={toggleSelectAllVisible}
+                      aria-label={t("select_all_students")}
+                      data-testid="select-all-students-checkbox"
+                    />
+                  </th>
+                )}
                 <SortHeader
                   label={lang === "ar" ? "الطالب" : t("student")}
                   field="name"
@@ -1196,7 +1576,7 @@ export default function Students() {
             <tbody>
               {sorted.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-muted-foreground">
+                  <td colSpan={isAdminOrStaff ? 9 : 8} className="px-4 py-10 text-center text-muted-foreground">
                     {t("no_data")}
                   </td>
                 </tr>
@@ -1206,19 +1586,83 @@ export default function Students() {
                 const englishName = r.englishName || "";
                 const isInside = (r.residenceStatus || "INSIDE_SAKAN") === "INSIDE_SAKAN";
                 const isOnLeave = r.academicStatus === "ON_LEAVE";
+                const isSelected = selectedIds.has(r.id);
+
+                const waPhone = formatSaudiPhoneForWA(r.phone);
+                const directWaUrl = buildWhatsAppUrl(r.phone);
+                const telUrl = buildTelUrl(r.phone);
+                const missingAnyDoc = !r.passport_file_id || !r.residency_file_id;
+                const residencyType = resolveStudentResidencyType(r);
+                const residencyExpiryInfo = getExpiryInfo(
+                  r.residency_expiry ||
+                    (r as unknown as { iqomah_expiry?: string }).iqomah_expiry
+                );
+                const residencyExpiryTooltip = getExpiryTooltipText(residencyExpiryInfo, t);
+                const hasExpiryAlert =
+                  residencyExpiryInfo.level === "expired" ||
+                  residencyExpiryInfo.level === "critical" ||
+                  residencyExpiryInfo.level === "warning";
+
+                const waMissingDocsUrl = buildWhatsAppUrl(
+                  r.phone,
+                  buildStudentWAMessage(r, "missing_docs", lang)
+                );
+                const waResidencyExpiryUrl = buildWhatsAppUrl(
+                  r.phone,
+                  buildStudentWAMessage(r, "residency_expiry", lang)
+                );
+                const waOfficeVisitUrl = buildWhatsAppUrl(
+                  r.phone,
+                  buildStudentWAMessage(r, "office_visit", lang)
+                );
 
                 return (
-                  <tr key={r.id} className="border-t border-slate-100 hover:bg-slate-50/60" data-testid={`student-row-${r.id}`}>
-                    {/* Student Info: Arabic Name, English Name, University ID */}
+                  <tr
+                    key={r.id}
+                    className={`border-t border-slate-100 hover:bg-slate-50/60 ${
+                      isSelected ? "bg-primary/[0.04]" : ""
+                    }`}
+                    data-testid={`student-row-${r.id}`}
+                  >
+                    {isAdminOrStaff && (
+                      <td className="w-10 px-3 py-3 text-center">
+                        <Checkbox
+                          checked={isSelected}
+                          onCheckedChange={() => toggleSelectRow(r.id)}
+                          aria-label={displayName}
+                          data-testid={`select-student-${r.id}`}
+                        />
+                      </td>
+                    )}
+                    {/* Student Info: Clickable Name -> Quick-View Drawer, English Name, University ID, Compact Phone */}
                     <td className="px-4 py-3">
                       <div className="leading-tight">
-                        <div className="font-semibold text-slate-900">{displayName}</div>
+                        <button
+                          type="button"
+                          onClick={() => setQuickViewStudentId(r.id)}
+                          className="font-semibold text-slate-900 hover:text-primary hover:underline cursor-pointer text-start transition-colors"
+                          title={t("view_quick_details")}
+                          data-testid={`quick-view-trigger-${r.id}`}
+                        >
+                          {displayName}
+                        </button>
                         {englishName && englishName !== displayName && (
                           <div className="text-xs text-muted-foreground mt-0.5">{englishName}</div>
                         )}
                         {r.universityId && (
                           <div className="text-[11px] text-primary font-mono mt-0.5">
-                            {lang === "ar" ? "الرقم الجامعي: " : "ID: "}{r.universityId}
+                            {lang === "ar" ? "الرقم الجامعي: " : "ID: "}
+                            <span dir="ltr" className="inline-block">
+                              {r.universityId}
+                            </span>
+                          </div>
+                        )}
+                        {r.phone && (
+                          <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1">
+                            <Phone className="h-3 w-3 shrink-0 opacity-60" />
+                            <span dir="ltr" className="inline-block font-mono text-[11px]">
+                              {r.phone}
+                            </span>
                           </div>
                         )}
                       </div>
@@ -1229,7 +1673,7 @@ export default function Students() {
 
                     {/* Academic Status with Quick Change Dropdown */}
                     <td className="px-4 py-3">
-                      <DropdownMenu>
+                      <DropdownMenu dir={isRtl ? "rtl" : "ltr"}>
                         <DropdownMenuTrigger asChild>
                           <Button
                             variant="ghost"
@@ -1258,7 +1702,7 @@ export default function Students() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="start">
-                          <DropdownMenuLabel className="text-xs">
+                          <DropdownMenuLabel className="text-xs text-start">
                             {lang === "ar" ? "تغيير الحالة الأكاديمية" : t("change_academic_status")}
                           </DropdownMenuLabel>
                           <DropdownMenuSeparator />
@@ -1313,21 +1757,66 @@ export default function Students() {
                     <td className="px-4 py-3">
                       <div className="text-xs leading-tight">
                         <div className="font-medium text-slate-800">{getProgramDisplay(r.programStudy || r.program)}</div>
-                        <div className="text-muted-foreground mt-0.5">{r.academicYear || r.academic_year || "—"}</div>
+                        <div className="text-muted-foreground mt-0.5">
+                          <span dir="ltr" className="inline-block">
+                            {r.academicYear || r.academic_year || "—"}
+                          </span>
+                        </div>
                       </div>
                     </td>
 
-                    {/* Identity / Residency */}
+                    {/* Identity / Residency with Color-Coded Expiry Badge & Tooltip */}
                     <td className="px-4 py-3 tabular-nums">
                       <div className="text-xs">
-                        <div>{r.residency_number}</div>
-                        <Badge variant="secondary" className="bg-slate-100 text-slate-700 hover:bg-slate-100 text-[10px] mt-0.5">
-                          {r.residency_expiry}
-                        </Badge>
-                        {r.residency_type && r.residency_type === "STUDENT_VISA" ? (
-                          <span className="block text-[10px] text-emerald-600 font-medium mt-0.5">فيزا تعليمية</span>
+                        <div>
+                          <span dir="ltr" className="inline-block font-mono">
+                            {r.residency_number || "—"}
+                          </span>
+                        </div>
+                        {residencyExpiryInfo.dateStr ? (
+                          hasExpiryAlert && residencyExpiryTooltip ? (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[10px] mt-0.5 cursor-help font-mono ${getExpiryBadgeClasses(
+                                    residencyExpiryInfo.level
+                                  )}`}
+                                  data-testid={`residency-expiry-badge-${r.id}`}
+                                >
+                                  <span dir="ltr" className="inline-block">
+                                    {residencyExpiryInfo.dateStr}
+                                  </span>
+                                </Badge>
+                              </TooltipTrigger>
+                              <TooltipContent dir={isRtl ? "rtl" : "ltr"}>
+                                {residencyExpiryTooltip}
+                              </TooltipContent>
+                            </Tooltip>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className={`text-[10px] mt-0.5 font-mono ${getExpiryBadgeClasses(
+                                residencyExpiryInfo.level
+                              )}`}
+                              data-testid={`residency-expiry-badge-${r.id}`}
+                            >
+                              <span dir="ltr" className="inline-block">
+                                {residencyExpiryInfo.dateStr}
+                              </span>
+                            </Badge>
+                          )
                         ) : (
-                          <span className="block text-[10px] text-blue-600 font-medium mt-0.5">إقامة</span>
+                          <span className="text-[10px] text-muted-foreground block mt-0.5">—</span>
+                        )}
+                        {residencyType === "STUDENT_VISA" ? (
+                          <span className="block text-[10px] text-emerald-600 font-medium mt-0.5">
+                            {t("residency_student_visa")}
+                          </span>
+                        ) : (
+                          <span className="block text-[10px] text-blue-600 font-medium mt-0.5">
+                            {t("residency_iqomah")}
+                          </span>
                         )}
                       </div>
                     </td>
@@ -1355,9 +1844,183 @@ export default function Students() {
                       </div>
                     </td>
 
-                    {/* Actions */}
+                    {/* Actions: Contextual WhatsApp Contact Menu + Edit + Delete */}
                     <td className="px-4 py-3">
-                      <div className="flex gap-1">
+                      <div className="flex items-center gap-1">
+                        {waPhone && directWaUrl ? (
+                          <DropdownMenu dir={isRtl ? "rtl" : "ltr"}>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
+                                title={t("contact_student")}
+                                data-testid={`contact-${r.id}`}
+                              >
+                                <MessageCircle className="h-4 w-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent
+                              align={isRtl ? "start" : "end"}
+                              className="w-64"
+                            >
+                              <DropdownMenuLabel className="text-xs text-start py-1.5">
+                                <div className="font-semibold text-slate-900 truncate">
+                                  {getStudentDisplayName(r, lang)}
+                                </div>
+                                <div
+                                  dir="ltr"
+                                  className="text-[11px] font-mono font-normal text-muted-foreground mt-0.5 inline-block"
+                                >
+                                  {r.phone}
+                                </div>
+                              </DropdownMenuLabel>
+                              <DropdownMenuSeparator />
+
+                              {/* Direct WhatsApp Chat */}
+                              <DropdownMenuItem asChild className="cursor-pointer">
+                                <a
+                                  href={directWaUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex items-center gap-2 text-xs font-medium text-emerald-700 focus:text-emerald-800"
+                                  data-testid={`wa-direct-${r.id}`}
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                                  <span>{t("whatsapp_direct")}</span>
+                                </a>
+                              </DropdownMenuItem>
+
+                              <DropdownMenuSeparator />
+                              <DropdownMenuLabel className="text-[11px] text-muted-foreground font-medium text-start py-1">
+                                {t("quick_wa_templates")}
+                              </DropdownMenuLabel>
+
+                              {/* Template 1: Missing Documents */}
+                              {waMissingDocsUrl && (
+                                <DropdownMenuItem asChild className="cursor-pointer">
+                                  <a
+                                    href={waMissingDocsUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex items-center justify-between gap-2 text-xs w-full"
+                                    data-testid={`wa-tpl-missing-${r.id}`}
+                                  >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      <FileWarning
+                                        className={`h-3.5 w-3.5 shrink-0 ${
+                                          missingAnyDoc ? "text-red-600" : "text-amber-600"
+                                        }`}
+                                      />
+                                      <span className="truncate">{t("tpl_missing_docs")}</span>
+                                    </span>
+                                    {missingAnyDoc && (
+                                      <Badge className="bg-red-100 text-red-700 border border-red-200 hover:bg-red-100 text-[10px] px-1.5 py-0 h-4 shrink-0">
+                                        {t("missing_badge")}
+                                      </Badge>
+                                    )}
+                                  </a>
+                                </DropdownMenuItem>
+                              )}
+
+                              {/* Template 2: Residency / Visa Renewal */}
+                              {waResidencyExpiryUrl && (
+                                <DropdownMenuItem asChild className="cursor-pointer">
+                                  <a
+                                    href={waResidencyExpiryUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex items-center justify-between gap-2 text-xs w-full"
+                                    data-testid={`wa-tpl-expiry-${r.id}`}
+                                  >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      <Clock
+                                        className={`h-3.5 w-3.5 shrink-0 ${
+                                          hasExpiryAlert ? "text-red-600" : "text-slate-500"
+                                        }`}
+                                      />
+                                      <span className="truncate">{t("tpl_residency_expiry")}</span>
+                                    </span>
+                                    {hasExpiryAlert && (
+                                      <Badge
+                                        className={`text-[10px] px-1.5 py-0 h-4 shrink-0 border ${getExpiryBadgeClasses(
+                                          residencyExpiryInfo.level
+                                        )}`}
+                                      >
+                                        {t("expiring_badge")}
+                                      </Badge>
+                                    )}
+                                  </a>
+                                </DropdownMenuItem>
+                              )}
+
+                              {/* Template 3: Office Visit / Musyrif */}
+                              {waOfficeVisitUrl && (
+                                <DropdownMenuItem asChild className="cursor-pointer">
+                                  <a
+                                    href={waOfficeVisitUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex items-center gap-2 text-xs w-full"
+                                    data-testid={`wa-tpl-office-${r.id}`}
+                                  >
+                                    <UserCheck className="h-3.5 w-3.5 text-primary shrink-0" />
+                                    <span>{t("tpl_office_visit")}</span>
+                                  </a>
+                                </DropdownMenuItem>
+                              )}
+
+                              <DropdownMenuSeparator />
+                              <DropdownMenuLabel className="text-[11px] text-muted-foreground font-medium text-start py-1">
+                                {t("other_actions")}
+                              </DropdownMenuLabel>
+
+                              {/* Secondary Action: Call Phone */}
+                              {telUrl && (
+                                <DropdownMenuItem asChild className="cursor-pointer">
+                                  <a
+                                    href={telUrl}
+                                    className="flex items-center gap-2 text-xs w-full"
+                                    data-testid={`call-${r.id}`}
+                                  >
+                                    <Phone className="h-3.5 w-3.5 text-slate-600 shrink-0" />
+                                    <span>{t("call_phone")}</span>
+                                  </a>
+                                </DropdownMenuItem>
+                              )}
+
+                              {/* Secondary Action: Copy Phone Number */}
+                              <DropdownMenuItem
+                                onClick={() => handleCopySinglePhone(r.phone)}
+                                className="flex items-center gap-2 text-xs cursor-pointer"
+                                data-testid={`copy-phone-${r.id}`}
+                              >
+                                <Copy className="h-3.5 w-3.5 text-slate-600 shrink-0" />
+                                <span>{t("copy_phone")}</span>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        ) : (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span tabIndex={0} className="inline-flex">
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled
+                                  className="text-slate-300"
+                                  data-testid={`contact-disabled-${r.id}`}
+                                >
+                                  <MessageCircle className="h-4 w-4" />
+                                </Button>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent dir={isRtl ? "rtl" : "ltr"}>
+                              {t("no_phone_number")}
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+
                         <Button
                           size="sm"
                           variant="ghost"
@@ -1602,6 +2265,36 @@ export default function Students() {
         </DialogContent>
       </Dialog>
     </div>
+
+    {/* Student Table & Print Builder (ADMIN & STAFF only) */}
+    {isAdminOrStaff && (
+      <StudentTablePrintBuilder
+        open={printBuilderOpen}
+        onOpenChange={setPrintBuilderOpen}
+        allStudents={rows}
+        filteredStudents={sorted}
+        selectedIds={selectedIds}
+        programs={programs}
+        systemSettings={systemSettings}
+        onSystemSettingsChange={(updated) =>
+          setSystemSettings((prev) => ({ ...prev, ...updated }))
+        }
+        initialScope={printBuilderScope}
+      />
+    )}
+
+    {/* Student Quick-View Side Drawer */}
+    <StudentQuickViewDrawer
+      student={quickViewStudent}
+      open={Boolean(quickViewStudent)}
+      onOpenChange={(isOpen) => {
+        if (!isOpen) setQuickViewStudentId(null);
+      }}
+      getProgramDisplay={getProgramDisplay}
+      onEdit={(student) => openEdit(student)}
+      onCopyPhone={handleCopySinglePhone}
+    />
+    </TooltipProvider>
   );
 }
 

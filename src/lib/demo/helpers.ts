@@ -33,12 +33,19 @@ export function recount(db: Store) { for (const form of db.forms)
 export function days(date: string) { return Math.floor((Date.parse(date + 'T00:00:00Z') - Date.parse(now().slice(0, 10) + 'T00:00:00Z')) / 86400000); }
 export function csv(value: unknown) { let text = Array.isArray(value) ? value.join(', ') : String(value ?? ''); if (/^\s*[=+@-]/.test(text))
     text = "'" + text; return '"' + text.replaceAll('"', '""') + '"'; }
-export function isFormClosed(form: { closes_at?: string | null; is_active?: boolean }): boolean {
+export function isFormClosed(
+    form: { closes_at?: string | null; is_active?: boolean; max_responses?: number | null; response_count?: number },
+    responseCount?: number
+): boolean {
     if (!form.is_active) return true;
     if (form.closes_at) {
         const deadline = new Date(form.closes_at).getTime();
         if (!Number.isNaN(deadline) && deadline < Date.now())
             return true;
+    }
+    const count = responseCount ?? form.response_count ?? 0;
+    if (typeof form.max_responses === 'number' && form.max_responses > 0 && count >= form.max_responses) {
+        return true;
     }
     return false;
 }
@@ -52,7 +59,8 @@ export function enrichAnnouncement(item: Announcement, db: Store, user?: User): 
     if (item.form_id) {
         const form = db.forms.find(f => f.id === item.form_id);
         if (form) {
-            const closed = isFormClosed(form);
+            const formResponseCount = db.responses ? db.responses.filter(r => r.form_id === form.id).length : (form.response_count ?? 0);
+            const closed = isFormClosed(form, formResponseCount);
             const hasResponded = user && db.responses ? db.responses.some(r => r.form_id === form.id && r.user_id === user.id) : false;
             form_status = {
                 form_id: form.id,

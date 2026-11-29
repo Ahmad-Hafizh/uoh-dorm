@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Store, StudyProgram } from './models.ts';
 import { defaultProfileEditSettings, defaultGeofenceSettings, defaultPermissionSettings, defaultSystemSettings, studyProgramSchema, studyProgramUpdate } from './models.ts';
 import { withStore, writeStore } from './store.ts';
-import { ApiError, fail, json, now } from './helpers.ts';
+import { ApiError, fail, json, now, isFormClosed } from './helpers.ts';
 import { accounts } from './accounts.ts';
 import { requests } from './requests.ts';
 import { forms } from './forms.ts';
@@ -84,7 +84,10 @@ async function dispatch(request: Request, db: Store): Promise<Response> {
                 });
             } else {
                 return json({
-                    forms_unread: db.forms.filter(form => form.is_active && !db.responses.some(row => row.form_id === form.id && row.user_id === user.id)).length,
+                    forms_unread: db.forms.filter(form => {
+                        const count = db.responses.filter(r => r.form_id === form.id).length;
+                        return form.is_active && !isFormClosed(form, count) && !db.responses.some(row => row.form_id === form.id && row.user_id === user.id);
+                    }).length,
                     announcements_unread: db.announcements.filter(row => row.created_at > (user.announcements_last_read_at ?? '')).length,
                     permissions_pending: 0,
                     permissions_updates: db.permissions.filter(row => row.user_id === user.id && ['approved', 'rejected'].includes((row.status || '').toLowerCase()) && (row.updated_at ?? '') > (user.permissions_last_read_at ?? '')).length,

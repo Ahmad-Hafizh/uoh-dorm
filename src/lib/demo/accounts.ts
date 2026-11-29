@@ -6,26 +6,33 @@ export function accounts(db: Store, user: User, resource: string, id: string | u
         if (id === 'me') {
             roles(user, 'student');
             const profile = db.students.find(row => row.user_id === user.id) ?? fail(404, 'Profile not found');
-            if (method === 'GET')
-                return profile;
+            if (method === 'GET') {
+                const account = db.users.find(row => row.id === profile.user_id);
+                return account?.email ? { ...profile, email: account.email } : profile;
+            }
             if (method === 'PATCH') {
-                const data = studentUpdate.parse(input);
+                const parsed = studentUpdate.parse(input);
+                const rawKeys = input && typeof input === 'object' ? new Set(Object.keys(input)) : new Set<string>();
+                const data = Object.fromEntries(Object.entries(parsed).filter(([k]) => rawKeys.has(k)));
                 if (!Object.keys(data).length)
                     fail(400, 'No fields to update');
-                assignProfileFiles(db, [data.passport_file_id, data.iqomah_file_id], user.id, profile.user_id);
+                assignProfileFiles(db, [data.passport_file_id as string | null | undefined, data.iqomah_file_id as string | null | undefined], user.id, profile.user_id);
                 Object.assign(profile, data);
                 const account = db.users.find(row => row.id === profile.user_id);
                 if (account) {
-                    const name = data.arabicName || data.englishName || data.full_name;
+                    const name = (data.arabicName || data.englishName || data.full_name) as string | undefined;
                     if (name) account.name = name;
                 }
-                return profile;
+                return account?.email ? { ...profile, email: account.email } : profile;
             }
             fail(405, 'Method not allowed');
         }
         roles(user, 'admin', 'staff');
         if (!id && method === 'GET')
-            return sorted(db.students);
+            return sorted(db.students).map((s) => {
+                const account = db.users.find(row => row.id === s.user_id);
+                return account?.email ? { ...s, email: account.email } : s;
+            });
         if (!id && method === 'POST') {
             const { email, password: _password, ...profile } = studentCreate.parse(input);
             if (db.users.some(row => row.email === email.toLowerCase()))
@@ -65,17 +72,19 @@ export function accounts(db: Store, user: User, resource: string, id: string | u
         }
         const profile = find(db.students, id, 'Student');
         if (method === 'PATCH') {
-            const data = studentUpdate.parse(input);
+            const parsed = studentUpdate.parse(input);
+            const rawKeys = input && typeof input === 'object' ? new Set(Object.keys(input)) : new Set<string>();
+            const data = Object.fromEntries(Object.entries(parsed).filter(([k]) => rawKeys.has(k)));
             if (!Object.keys(data).length)
                 fail(400, 'No fields to update');
-            assignProfileFiles(db, [data.passport_file_id, data.iqomah_file_id], user.id, profile.user_id);
+            assignProfileFiles(db, [data.passport_file_id as string | null | undefined, data.iqomah_file_id as string | null | undefined], user.id, profile.user_id);
             Object.assign(profile, data);
             const account = db.users.find(row => row.id === profile.user_id);
             if (account) {
-                const name = data.arabicName || data.englishName || data.full_name;
+                const name = (data.arabicName || data.englishName || data.full_name) as string | undefined;
                 if (name) account.name = name;
             }
-            return profile;
+            return account?.email ? { ...profile, email: account.email } : profile;
         }
         if (method === 'DELETE') {
             roles(user, 'admin');
